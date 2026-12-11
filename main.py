@@ -44,9 +44,18 @@ def build_parser() -> argparse.ArgumentParser:
     mission.add_argument("--execute", action="store_true", help="Send flight commands to SITL")
     mission.add_argument("--route", default=None, help="Override waypoint JSON file")
     mission.add_argument("--no-rtl", action="store_true", help="Do not request RTL after route")
-    mission.add_argument(
+    vision_group = mission.add_mutually_exclusive_group()
+    vision_group.add_argument(
         "--watch-camera", action="store_true",
-        help="Monitor camera during route; on marker detection, pause in LOITER (no auto-landing)",
+        help="Monitor a physical camera during route; on marker detection, pause in LOITER",
+    )
+    vision_group.add_argument(
+        "--watch-simulated-camera", action="store_true",
+        help="Use a synthetic 3-frame ArUco sequence during SITL route testing (no webcam required)",
+    )
+    mission.add_argument(
+        "--simulated-frame-interval", type=float, default=1.5,
+        help="Seconds per synthetic frame when --watch-simulated-camera is used (default: 1.5)",
     )
 
     rtl = sub.add_parser("rtl", help="Request RTL mode")
@@ -107,7 +116,12 @@ def command_mission(settings: Settings, args: argparse.Namespace) -> int:
     if not args.execute:
         print("\n[DRY RUN] No MAVLink commands were sent. Add --execute for SITL testing.")
         print("[SAFETY] The vehicle must already be airborne in SITL; this project does not arm/take off.")
+        if args.watch_camera or args.watch_simulated_camera:
+            print("[INFO] Camera monitoring starts only with --execute.")
         return 0
+
+    if args.simulated_frame_interval < 0:
+        raise ValueError("--simulated-frame-interval must be zero or greater")
 
     settings.require_flight_permission()
     client = connect(settings)
@@ -121,6 +135,22 @@ def command_mission(settings: Settings, args: argparse.Namespace) -> int:
                 settings.aruco_dictionary,
             )
             marker_monitor.start()
+        elif args.watch_simulated_camera:
+            print(
+                "[VISION] Synthetic camera enabled: the marker event is time-based "
+                "and is not linked to the simulated vehicle's geographic position."
+            )
+            source = SimulatedCamera.demo(
+                frame_interval_sec=args.simulated_frame_interval,
+                loop=False,
+            )
+            marker_monitor = MarkerMonitor(
+                settings.camera_index,
+                settings.marker_id,
+                settings.aruco_dictionary,
+                camera_source=source,
+            )
+            marker_monitor.start()
         runner = MissionRunner(client, settings.telemetry_timeout_sec)
         completed = runner.run_guided_waypoints(
             waypoints,
@@ -128,7 +158,10 @@ def command_mission(settings: Settings, args: argparse.Namespace) -> int:
             marker_monitor=marker_monitor,
         )
         if not completed:
-            print("[MISSION] Route paused after marker detection. Review landing area manually in SITL.")
+            print(
+                "[MISSION] Route stopped by the vision monitor. "
+                "Confirm LOITER in Mission Planner; no automatic landing was attempted."
+            )
     finally:
         if marker_monitor is not None:
             marker_monitor.stop()

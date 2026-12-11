@@ -1,0 +1,9 @@
+Обновление v1.3 для AutonomousDrone
+
+1. Закрой запущенные копии main.py.
+2. Распакуй содержимое этого архива в корневую папку проекта AutonomousDrone, соглашаясь на замену файлов.
+3. Не удаляй и не заменяй .env, venv/.venv, data/waypoints.example.json и assets/.
+4. Проверь команду: python main.py mission --help
+5. В списке параметров должна быть --watch-simulated-camera.
+
+Обновляются main.py, drone_app/mission.py и drone_app/vision/monitor.py. README_update.txt — обновлённая документация.

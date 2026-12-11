@@ -57,20 +57,25 @@ class MarkerMonitor:
                 detections = self.detector.detect(frame)
                 if detections:
                     self.detection = detections[0]
-                    self.candidates = self.advisor.rank_candidates(frame, self.detection)
+                    # Signal the mission loop immediately. The optional visual
+                    # patch-ranking step must not delay the LOITER request.
                     self.detected.set()
                     print(
                         f"[VISION] Target ArUco {self.detection.marker_id} detected; "
                         f"image center=({self.detection.center_x_px:.0f},"
                         f"{self.detection.center_y_px:.0f}) px"
                     )
-                    if self.candidates:
-                        best = self.candidates[0]
-                        print(
-                            f"[VISION] Best image-only patch suggestion: "
-                            f"x={best.x_px}, y={best.y_px}, score={best.visual_score:.3f}. "
-                            "This is NOT a verified landing site."
-                        )
+                    try:
+                        self.candidates = self.advisor.rank_candidates(frame, self.detection)
+                        if self.candidates:
+                            best = self.candidates[0]
+                            print(
+                                f"[VISION] Best image-only patch suggestion: "
+                                f"x={best.x_px}, y={best.y_px}, score={best.visual_score:.3f}. "
+                                "This is NOT a verified landing site."
+                            )
+                    except Exception as exc:  # noqa: BLE001 - advisory is non-critical
+                        print(f"[VISION WARNING] Optional image patch analysis failed: {exc}")
                     return
         except Exception as exc:  # noqa: BLE001 - monitor reports source/detector failures
             print(f"[VISION WARNING] Camera monitor stopped: {exc}")

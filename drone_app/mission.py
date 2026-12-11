@@ -58,14 +58,19 @@ class MissionRunner:
             raise RuntimeError("Vehicle is not armed. Arm/take off manually in SITL first.")
         if current_position.relative_altitude_m < 1.0:
             raise RuntimeError("Vehicle is not airborne (relative altitude < 1 m). Mission aborted.")
+        # If the vision source has already failed, ended, or found the marker
+        # during preflight, do not start/restart Guided waypoint navigation.
+        monitor_reason = self._monitor_stop_reason(marker_monitor)
+        if monitor_reason:
+            self._pause_for_marker(monitor_reason)
+            return False
+
         self.client.set_mode("GUIDED")
 
         for index, waypoint in enumerate(waypoints, start=1):
-            if marker_monitor is not None and marker_monitor.failed.is_set():
-                self._pause_for_marker("Camera monitor failed")
-                return False
-            if marker_monitor is not None and marker_monitor.detected.is_set():
-                self._pause_for_marker("Target marker detected")
+            monitor_reason = self._monitor_stop_reason(marker_monitor)
+            if monitor_reason:
+                self._pause_for_marker(monitor_reason)
                 return False
             print(
                 f"[MISSION] Waypoint {index}/{len(waypoints)}: "
@@ -80,13 +85,17 @@ class MissionRunner:
             deadline = time.monotonic() + max_wait_per_waypoint_sec
             reached = False
             while time.monotonic() < deadline:
-                if marker_monitor is not None and marker_monitor.failed.is_set():
-                    self._pause_for_marker("Camera monitor failed")
-                    return False
-                if marker_monitor is not None and marker_monitor.detected.is_set():
-                    self._pause_for_marker("Target marker detected")
+                monitor_reason = self._monitor_stop_reason(marker_monitor)
+                if monitor_reason:
+                    self._pause_for_marker(monitor_reason)
                     return False
                 position = self.client.get_position(self.telemetry_timeout_sec)
+                # The monitor runs in another thread; check again after a
+                # potentially blocking telemetry read before evaluating progress.
+                monitor_reason = self._monitor_stop_reason(marker_monitor)
+                if monitor_reason:
+                    self._pause_for_marker(monitor_reason)
+                    return False
                 distance = haversine_m(
                     position.latitude,
                     position.longitude,
@@ -108,14 +117,33 @@ class MissionRunner:
                 )
             print(f"[MISSION] Waypoint {index} reached")
 
+        # Do not let a marker event arriving as the final waypoint completes
+        # get lost to the normal end-of-route RTL transition.
+        monitor_reason = self._monitor_stop_reason(marker_monitor)
+        if monitor_reason:
+            self._pause_for_marker(monitor_reason)
+            return False
+
         if return_home:
             print("[MISSION] Route complete. Switching to RTL.")
             self.client.set_mode("RTL")
         return True
 
+    @staticmethod
+    def _monitor_stop_reason(marker_monitor) -> str | None:
+        if marker_monitor is None:
+            return None
+        if marker_monitor.failed.is_set():
+            return "Camera monitor failed"
+        if marker_monitor.detected.is_set():
+            return "Target marker detected"
+        if marker_monitor.finished.is_set():
+            return "Camera source ended without detecting the target marker"
+        return None
+
     def _pause_for_marker(self, reason: str) -> None:
         print(
-            f"[MISSION] {reason}. Pausing waypoint route in LOITER. "
+            f"[MISSION] {reason}. Stopping waypoint progression and requesting LOITER. "
             "Automatic landing is blocked until a calibrated and independently "
             "verified landing-zone system is available."
         )

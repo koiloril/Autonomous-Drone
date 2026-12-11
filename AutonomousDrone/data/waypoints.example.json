@@ -1,0 +1,23 @@
+{
+  "description": "EXAMPLE ONLY. Replace coordinates with points close to your SITL home location.",
+  "waypoints": [
+    {
+      "latitude": -35.36320,
+      "longitude": 149.16520,
+      "altitude_m": 15,
+      "acceptance_radius_m": 3.0
+    },
+    {
+      "latitude": -35.36310,
+      "longitude": 149.16535,
+      "altitude_m": 15,
+      "acceptance_radius_m": 3.0
+    },
+    {
+      "latitude": -35.36325,
+      "longitude": 149.16545,
+      "altitude_m": 15,
+      "acceptance_radius_m": 3.0
+    }
+  ]
+}
