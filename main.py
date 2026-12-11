@@ -17,6 +17,7 @@ from drone_app.telemetry import print_telemetry
 from drone_app.vision.aruco_detector import ArucoDetector
 from drone_app.vision.camera import Camera
 from drone_app.vision.monitor import MarkerMonitor
+from drone_app.vision.simulated_camera import SimulatedCamera
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -28,6 +29,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("check", help="Connect and print one GPS/altitude sample")
     sub.add_parser("telemetry", help="Continuously print telemetry")
+
+    simulated_mission = sub.add_parser(
+        "simulate-mission",
+        help="Dry-run route + simulated ArUco camera event (no MAVLink connection or flight commands)",
+    )
+    simulated_mission.add_argument("--route", default=None, help="Override waypoint JSON file")
+    simulated_mission.add_argument(
+        "--frame-interval", type=float, default=0.5,
+        help="Delay between simulated camera frames in seconds (default: 0.5)",
+    )
 
     mission = sub.add_parser("mission", help="Preview or run the Guided waypoint route")
     mission.add_argument("--execute", action="store_true", help="Send flight commands to SITL")
@@ -123,6 +134,77 @@ def command_mission(settings: Settings, args: argparse.Namespace) -> int:
             marker_monitor.stop()
         client.close()
     return 0
+
+
+
+def command_simulate_mission(settings: Settings, args: argparse.Namespace) -> int:
+    """Dry-run the mission/marker event pipeline without connecting to SITL."""
+    route_path = Path(args.route) if args.route else settings.waypoint_file
+    waypoints = load_waypoints(route_path, settings.waypoint_acceptance_radius_m)
+    if args.frame_interval < 0:
+        raise ValueError("--frame-interval must be zero or greater")
+
+    print(f"[SIM MISSION] Loaded {len(waypoints)} waypoint(s) from {route_path}")
+    print("[SIM MISSION] DRY RUN: no MAVLink connection and no flight commands.")
+
+    source = SimulatedCamera.demo(
+        frame_interval_sec=args.frame_interval,
+        loop=False,
+    )
+    monitor = MarkerMonitor(
+        settings.camera_index,
+        settings.marker_id,
+        settings.aruco_dictionary,
+        camera_source=source,
+    )
+
+    try:
+        monitor.start()
+        # A simulated route step must be slower than the camera frame stream.
+        # The demo sequence has three frames; allowing roughly two frame intervals
+        # between previewed waypoints gives the monitor time to process the blank
+        # frame and the non-target marker before the target appears. This makes
+        # the pause deterministic for the default three-frame demo rather than
+        # printing all waypoints before the asynchronous detector fires.
+        route_step_wait_sec = max(0.1, 2 * args.frame_interval + 0.2)
+
+        for index, waypoint in enumerate(waypoints, start=1):
+            print(
+                f"[SIM MISSION] Preview waypoint {index}/{len(waypoints)}: "
+                f"lat={waypoint.latitude:.7f}, lon={waypoint.longitude:.7f}, "
+                f"alt={waypoint.altitude_m:.1f}m"
+            )
+            # Wait for the marker monitor while simulating route progress.
+            if monitor.detected.wait(timeout=route_step_wait_sec):
+                print("[SIM MISSION] Target marker event received; route preview paused.")
+                print(
+                    "[SIM MISSION] In a real SITL mission, the route handler would "
+                    "request LOITER here. This dry-run sends no MAVLink commands."
+                )
+                print(
+                    "[LANDING] Automatic landing remains blocked: image-only "
+                    "candidate patches are not verified safe landing sites."
+                )
+                return 0
+            if monitor.failed.is_set():
+                print("[SIM MISSION ERROR] Simulated camera monitor failed.")
+                return 1
+            if monitor.finished.is_set():
+                break
+
+        # The target frame may arrive just after the last waypoint preview tick.
+        if monitor.detected.wait(timeout=route_step_wait_sec):
+            print("[SIM MISSION] Target marker event received; route preview paused.")
+            print("[SIM MISSION] No MAVLink connection and no flight commands were used.")
+            print("[LANDING] Automatic landing remains blocked pending independent safety evidence.")
+        elif monitor.failed.is_set():
+            print("[SIM MISSION ERROR] Simulated camera monitor failed.")
+            return 1
+        else:
+            print("[SIM MISSION] Route preview ended; no target marker event received.")
+        return 0
+    finally:
+        monitor.stop()
 
 
 def command_rtl(settings: Settings, args: argparse.Namespace) -> int:
@@ -242,6 +324,8 @@ def main() -> int:
             return command_check(settings)
         if args.command == "telemetry":
             return command_telemetry(settings)
+        if args.command == "simulate-mission":
+            return command_simulate_mission(settings, args)
         if args.command == "mission":
             return command_mission(settings, args)
         if args.command == "rtl":

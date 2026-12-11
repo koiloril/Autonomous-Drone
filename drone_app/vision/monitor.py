@@ -8,17 +8,30 @@ from ..models import LandingCandidate, MarkerDetection
 from ..landing.site_advisor import LandingSiteAdvisor
 from .aruco_detector import ArucoDetector
 from .camera import Camera
+from .simulated_camera import EndOfFrameSequence
 
 
 class MarkerMonitor:
-    """Background camera monitor used while the waypoint mission is running."""
+    """Monitor a camera-like frame source and signal when the target ArUco appears.
 
-    def __init__(self, camera_index: int, marker_id: int, dictionary_name: str):
-        self.camera = Camera(camera_index)
+    By default, this uses a physical OpenCV camera. Tests and camera-free demos
+    may inject another source (for example ``SimulatedCamera``) implementing
+    ``open()``, ``read()``, and ``close()``.
+    """
+
+    def __init__(
+        self,
+        camera_index: int,
+        marker_id: int,
+        dictionary_name: str,
+        camera_source=None,
+    ):
+        self.camera = camera_source if camera_source is not None else Camera(camera_index)
         self.detector = ArucoDetector(marker_id, dictionary_name)
         self.advisor = LandingSiteAdvisor()
         self.detected = threading.Event()
         self.failed = threading.Event()
+        self.finished = threading.Event()
         self.detection: Optional[MarkerDetection] = None
         self.candidates: list[LandingCandidate] = []
         self._stop = threading.Event()
@@ -26,14 +39,21 @@ class MarkerMonitor:
 
     def start(self) -> None:
         self.camera.open()
+        self._stop.clear()
         self._thread = threading.Thread(target=self._run, name="aruco-monitor", daemon=True)
         self._thread.start()
-        print("[VISION] Marker monitoring active during mission")
+        print("[VISION] Marker monitoring active")
 
     def _run(self) -> None:
-        while not self._stop.is_set() and not self.detected.is_set():
-            try:
-                frame = self.camera.read()
+        try:
+            while not self._stop.is_set() and not self.detected.is_set():
+                try:
+                    frame = self.camera.read()
+                except EndOfFrameSequence:
+                    self.finished.set()
+                    print("[VISION] Image sequence finished; target marker was not detected")
+                    return
+
                 detections = self.detector.detect(frame)
                 if detections:
                     self.detection = detections[0]
@@ -52,11 +72,11 @@ class MarkerMonitor:
                             "This is NOT a verified landing site."
                         )
                     return
-            except Exception as exc:  # noqa: BLE001 - monitor reports camera failures
-                print(f"[VISION WARNING] Camera monitor stopped: {exc}")
-                self.failed.set()
-                return
-            time.sleep(0.03)
+        except Exception as exc:  # noqa: BLE001 - monitor reports source/detector failures
+            print(f"[VISION WARNING] Camera monitor stopped: {exc}")
+            self.failed.set()
+        finally:
+            self.finished.set()
 
     def stop(self) -> None:
         self._stop.set()

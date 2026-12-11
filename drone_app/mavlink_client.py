@@ -31,15 +31,34 @@ class MavlinkClient:
         self.master = mavutil.mavlink_connection(
             self.endpoint,
             source_system=255,
+            # Component 0 is reserved for broadcast TARGET_COMPONENT, not a
+            # valid source component. This Python process acts as a companion
+            # computer, so use the standard onboard-computer component ID (191).
+            source_component=mavutil.mavlink.MAV_COMP_ID_ONBOARD_COMPUTER,
             autoreconnect=False,
         )
         heartbeat = self.master.wait_heartbeat(timeout=timeout_sec)
         if heartbeat is None:
             raise TimeoutError(f"No MAVLink heartbeat received within {timeout_sec} seconds")
+
+        # Do not rely on mavutil's default target_component (0 = broadcast).
+        # Learn the actual autopilot IDs from the HEARTBEAT that connected us.
+        source_system = int(heartbeat.get_srcSystem())
+        source_component = int(heartbeat.get_srcComponent())
+        if source_component == mavutil.mavlink.MAV_COMP_ID_ALL:
+            raise RuntimeError(
+                "Received HEARTBEAT with source component 0; this is invalid. "
+                "Check the MAVLink mirror/UDP stream."
+            )
+        self.master.target_system = source_system
+        self.master.target_component = source_component
+
         self.connected = True
         print(
             "[OK] Heartbeat received: "
-            f"system={self.master.target_system}, component={self.master.target_component}"
+            f"source_system={source_system}, source_component={source_component}; "
+            f"target_system={self.master.target_system}, "
+            f"target_component={self.master.target_component}"
         )
         self.request_basic_streams()
         self.start_heartbeat()
